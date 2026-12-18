@@ -841,34 +841,45 @@ end
 
 local function build_offers(ids, is_enhancement)
     local offers = {}
-    for flat = 0, TOTAL_CHOICES - 1 do
-        local id = ids[flat + 1]
-        if type(id) == "number" and id > 0 then
-            local internal_name, label = friendly_name_for_id(id)
-            offers[#offers + 1] = {
-                flat_index = flat,
-                tier = math.floor(flat / SLOTS_PER_TIER),
-                slot = flat % SLOTS_PER_TIER,
-                ability_id = id,
-                internal_name = internal_name,
-                label = label,
-                is_enhancement = is_enhancement,
-            }
+    for tier = 0, TIER_COUNT - 1 do
+        for slot = 0, SLOTS_PER_TIER - 1 do
+            local flat = tier * SLOTS_PER_TIER + slot
+            local id = ids[flat + 1]
+            if type(id) ~= "number" or id == -1 then
+                -- The game fills each tier block from slot 0 and uses -1 as
+                -- the end-of-offers sentinel (same as the HUD picker).
+                break
+            end
+            if id > 0 then
+                local internal_name, label = friendly_name_for_id(id)
+                offers[#offers + 1] = {
+                    flat_index = flat,
+                    tier = tier,
+                    slot = slot,
+                    ability_id = id,
+                    internal_name = internal_name,
+                    label = label,
+                    is_enhancement = is_enhancement,
+                }
+            end
         end
     end
     return offers
 end
 
-local function resolve_current_craft_tier(times_crafted, selected_trinkets)
-    for tier = 1, TIER_COUNT do
-        local n = times_crafted and times_crafted[tier] or 0
-        if n <= 0 then return tier - 1 end
+local function resolve_current_craft_tier(trinkets, selected_trinkets, times_crafted)
+    -- Mirrors CDOTA_HUD_NeutralItemPicker::UpdateDirtyPanel:
+    -- the active craft is the first tier with rolled trinket choices,
+    -- no artifact chosen yet, and at least one craft (roll) performed.
+    for tier = 0, TIER_COUNT - 1 do
+        local first_choice = trinkets and trinkets[tier * SLOTS_PER_TIER + 1] or -1
+        local selected = selected_trinkets and selected_trinkets[tier + 1] or -1
+        local crafted = times_crafted and times_crafted[tier + 1] or 0
+        if first_choice ~= -1 and selected < 0 and crafted > 0 then
+            return tier
+        end
     end
-    for tier = 1, TIER_COUNT do
-        local n = selected_trinkets and selected_trinkets[tier] or -1
-        if n < 0 then return tier - 1 end
-    end
-    return TIER_COUNT - 1
+    return nil
 end
 
 local function read_neutral_snapshot(adapter, base)
@@ -912,10 +923,12 @@ local function read_neutral_snapshot(adapter, base)
         return nil, "failed to read PlayerNeutralChoices fields"
     end
 
-    local current_tier = resolve_current_craft_tier(times_crafted, selected_trinkets)
+    local current_tier = resolve_current_craft_tier(trinkets, selected_trinkets, times_crafted)
     local item_offers = {}
-    for _, offer in ipairs(build_offers(trinkets, false)) do
-        if offer.tier == current_tier then item_offers[#item_offers + 1] = offer end
+    if current_tier ~= nil then
+        for _, offer in ipairs(build_offers(trinkets, false)) do
+            if offer.tier == current_tier then item_offers[#item_offers + 1] = offer end
+        end
     end
     local enchant_offers = {}
     for _, offer in ipairs(build_offers(enhancements, true)) do
@@ -1057,16 +1070,25 @@ local function refresh_offers()
         table.concat(snap.times_crafted, ","),
         table.concat(snap.selected_trinkets, ",")))
 
-    local status = string.format(
-        "Madstones: %d | current craft: Tier %d | %d tier %d items | %d tier 4 enchants",
-        snap.madstone, snap.current_tier + 1,
-        #snap.item_offers, snap.current_tier + 1, #snap.enchant_offers)
+    local status
+    if snap.current_tier ~= nil then
+        status = string.format(
+            "Madstones: %d | pending craft: Tier %d | %d tier %d items | %d tier 4 enchants",
+            snap.madstone, snap.current_tier + 1,
+            #snap.item_offers, snap.current_tier + 1, #snap.enchant_offers)
+    else
+        status = string.format(
+            "Madstones: %d | no pending craft | %d tier 4 enchants",
+            snap.madstone, #snap.enchant_offers)
+    end
     ui.offers_status:Name("NC offers: " .. status)
     update_offer_labels()
 
-    if #snap.item_offers == 0 then
+    if snap.current_tier == nil then
+        ui.status:Name("NC status: no pending craft - press CraftNeutralItem (roll) + refresh")
+    elseif #snap.item_offers == 0 then
         ui.status:Name(string.format(
-            "NC status: no rolled Tier %d items yet - press CraftNeutralItem + refresh",
+            "NC status: no rolled Tier %d items yet - press CraftNeutralItem (roll) + refresh",
             snap.current_tier + 1))
     elseif #snap.enchant_offers == 0 then
         ui.status:Name("NC status: no rolled Tier 4 enchantments yet")
@@ -1132,7 +1154,11 @@ local function send_chosen()
         return false
     end
     if #state.item_offers == 0 or #state.enchant_offers == 0 then
-        ui.status:Name("NC status: refresh offers first")
+        if state.current_tier == nil then
+            ui.status:Name("NC status: no pending craft - press CraftNeutralItem (roll) + refresh")
+        else
+            ui.status:Name("NC status: refresh offers first")
+        end
         return false
     end
     local item_idx = clamp_int(ui.item_choice:Get(), 1, SLOTS_PER_TIER, 1)
