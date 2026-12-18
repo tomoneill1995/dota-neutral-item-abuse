@@ -149,22 +149,39 @@ local function now()
 end
 
 local function get_api(name)
-    if type(_ENV) == "table" then
-        local env = rawget(_ENV, name)
-        if env ~= nil then return env end
-    end
-    if type(_G) == "table" then
-        local g = rawget(_G, name)
-        if g ~= nil then return g end
-    end
+    -- Direct references keep working even when a loader uses a custom
+    -- global environment where _G is not exposed.
+    if name == "GameRules" then return GameRules end
+    if name == "Engine" then return Engine end
+    if name == "Heroes" then return Heroes end
+    if name == "Hero" then return Hero end
+    if name == "Entity" then return Entity end
+    if name == "NPC" then return NPC end
+    if name == "NetChannel" then return NetChannel end
+    if name == "Menu" then return Menu end
+    if name == "Enum" then return Enum end
+    if name == "Memory" then return Memory end
+    if name == "memory" then return memory end
+    if name == "ProcessMemory" then return ProcessMemory end
+    if name == "Process" then return Process end
+    if name == "ProcessMgr" then return ProcessMgr end
+    if name == "Native" then return Native end
+    if name == "NativeMemory" then return NativeMemory end
+    if name == "NativeUtils" then return NativeUtils end
+    if name == "Utils" then return Utils end
+    if name == "Modules" then return Modules end
+    if name == "Module" then return Module end
+    if name == "System" then return System end
+    if name == "Mem" then return Mem end
+    if name == "MemoryManager" then return MemoryManager end
+    if name == "Globals" then return Globals end
+    if name == "GlobalVars" then return GlobalVars end
+    if name == "uint64" then return uint64 end
+
     -- Some loaders expose globals through a metatable (__index) instead of
     -- raw entries. Try normal indexing as a fallback.
-    local ok_env, env_val = pcall(function() return _ENV[name] end)
-    if ok_env and env_val ~= nil then return env_val end
-    if _G ~= _ENV then
-        local ok_g, g_val = pcall(function() return _G[name] end)
-        if ok_g and g_val ~= nil then return g_val end
-    end
+    local ok_g, g_val = pcall(function() return _G[name] end)
+    if ok_g and g_val ~= nil then return g_val end
     return nil
 end
 
@@ -183,7 +200,7 @@ local function source_table(v)
     if tv == "userdata" or tv == "cdata" then
         local ok, mt = pcall(getmetatable, v)
         if ok and type(mt) == "table" then
-            local ok_idx, idx = pcall(rawget, mt, "__index")
+            local ok_idx, idx = pcall(function() return mt.__index end)
             if ok_idx and type(idx) == "table" then return idx end
         end
     end
@@ -354,7 +371,7 @@ local MEMORY_TABLE_NAMES = {
 }
 
 local EXCLUDED_API_NAMES = {
-    ["_G"] = true, ["_ENV"] = true, ["string"] = true, ["table"] = true,
+    ["_G"] = true, ["string"] = true, ["table"] = true,
     ["math"] = true, ["io"] = true, ["os"] = true, ["coroutine"] = true,
     ["package"] = true, ["debug"] = true, ["utf8"] = true, ["bit"] = true,
     ["bit32"] = true, ["ffi"] = true, ["jit"] = true, ["require"] = true,
@@ -381,7 +398,6 @@ local function env_roots()
             out[#out + 1] = { name = name, root = root }
         end
     end
-    add("_ENV", _ENV)
     add("_G", _G)
     return out
 end
@@ -524,7 +540,7 @@ end
 
 local function address_variants(addr)
     local out = { { addr }, { string.format("0x%X", addr) } }
-    local u64 = rawget(_ENV, "uint64")
+    local u64 = get_api("uint64")
     if type(u64) == "function" then
         local ok, wrapped = pcall(u64, addr)
         if ok and wrapped ~= nil then out[#out + 1] = { wrapped } end
@@ -736,6 +752,13 @@ local function discover_memory_environment()
     table.insert(notes, 1, string.format(
         "scanned functions=%d reads=%d baseCandidates=%d",
         #functions, #read_cands, #base_cands))
+    local paths = {}
+    for i, cand in ipairs(functions) do
+        if i > 120 then break end
+        paths[#paths + 1] = cand.path
+    end
+    print("[NeutralCrafting] API scan (" .. #functions .. " candidates): " ..
+        table.concat(paths, ", "))
     return nil, nil, table.concat(notes, "; ")
 end
 
